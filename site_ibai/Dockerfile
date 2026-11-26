@@ -30,10 +30,5 @@ WORKDIR /var/www/html
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 COPY --from=vendor /app/vendor ./vendor
 COPY . .
-COPY --from=assets /app/public/build ./public/build
-ENV APP_ENV=prod
-RUN composer dump-autoload --no-dev --optimize --classmap-authoritative \
-&& APP_SECRET=build php bin/console cache:warmup \
- && php bin/console assets:install public \
- && mkdir -p public/uploads var \
- && chown -R www-data:www-data var public/uploads
+
+COPY --from=assets /app/public/build
