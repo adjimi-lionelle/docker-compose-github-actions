@@ -48,8 +48,9 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 15m
           script: |
+            set -e
             cd /opt/ibai
             export TAG=${{ github.sha }}
-            docker compose pull
+            for i in 1 2 3; do docker compose pull backend frontend && break || sleep 15; done
             docker compose up -d
             docker image prune -f

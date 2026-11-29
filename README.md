@@ -1,144 +1,194 @@
-# IBAI : conteneurisation et déploiement
+# Déploiement d'une application React / Symfony avec Docker et CI/CD
 
-Site de l'IBAI (Université de Garoua) : un front **React** et un back **Symfony** exposant une API. Ce dépôt documente la conteneurisation de l'ensemble avec **Docker Compose**, puis son déploiement automatisé (CI/CD) sur un VPS.
+Conteneurisation et déploiement automatisé d'un site web (front **React**, back **Symfony** exposant une API, base **MySQL**) sur un serveur Linux, avec un pipeline **GitHub Actions**, un registre d'images **GHCR**, un reverse proxy **Apache** et le **HTTPS** de Let's Encrypt.
 
-> **Avancement**
-> - [x] Conteneurisation du front, du back et de la base
-> - [x] Tests en local avec Docker Compose
-> - [ ] Pipeline CI/CD (GitLab CI)
-> - [ ] Déploiement sur le VPS derrière Apache (reverse proxy)
-> - [ ] HTTPS (Let's Encrypt)
+L'application est en production. Ce dépôt contient la partie **DevOps** : conteneurs, pipeline, déploiement, sécurité et exploitation.
+
+## Ce que ce projet démontre
+
+| Compétence | Mise en œuvre |
+|------------|---------------|
+| Conteneurisation | Images Docker multi-stage pour le front et le back, orchestration avec Docker Compose |
+| CI/CD | Pipeline GitHub Actions : build, publication des images, déploiement par SSH |
+| Infrastructure | Serveur Linux, Apache en reverse proxy, HTTPS (Certbot), volumes persistants |
+| Sécurité | Aucun secret dans le dépôt, clés JWT montées en lecture seule, API publique en lecture seule, clé SSH dédiée au déploiement |
+| Dépannage | Diagnostic de problèmes réels de production (voir la section 8) |
 
 ## 1. Architecture
 
 ```
-Navigateur
-   ├── :8080 → frontend  (nginx servant le build Vite/React)
-   └── :8000 → backend   (Apache + PHP 8.3, Symfony 6.4 / API Platform)
-                    └── db (MySQL 8.4, volume persistant)
+                         Internet
+                            │  HTTPS (Let's Encrypt)
+                            ▼
+                  ┌───────────────────┐
+                  │  Apache           │  reverse proxy sur le serveur
+                  └───┬───────────┬───┘
+         /api /admin  │           │  tout le reste
+      /uploads /media │           │
+                      ▼           ▼
+            ┌──────────────┐  ┌──────────────┐
+            │  backend     │  │  frontend    │
+            │  Symfony 6.4 │  │  React (Vite)│
+            │  PHP 8.3     │  │  servi par   │
+            │  Apache      │  │  nginx       │
+            └──────┬───────┘  └──────────────┘
+                   │
+                   ▼
+            ┌──────────────┐
+            │  db          │
+            │  MySQL 8.4   │  volume persistant
+            └──────────────┘
 ```
 
-| Service    | Image / build                    | Port hôte | Rôle                               |
-|------------|----------------------------------|-----------|------------------------------------|
-| `frontend` | `./ibai-frontend` (multi-stage)  | 8080      | Site public (React)                |
-| `backend`  | `./site_ibai` (multi-stage)      | 8000      | API, administration EasyAdmin      |
-| `db`       | `mysql:8.4`                      | non publié | Base de données                   |
+Les conteneurs n'écoutent que sur `127.0.0.1` : seul le reverse proxy est exposé à Internet.
 
-En production, Apache (déjà présent sur le VPS) servira de reverse proxy vers ces conteneurs.
+| Service | Image | Rôle |
+|---------|-------|------|
+| `frontend` | `ghcr.io/<compte>/ibai-frontend` | Site public (React) |
+| `backend` | `ghcr.io/<compte>/ibai-backend` | API REST (API Platform) et administration |
+| `db` | `mysql:8.4` | Base de données |
 
-## 2. Stack
+Trois volumes conservent l'état entre les déploiements : `db_data` (base), `uploads` (fichiers envoyés par les administrateurs) et `media_cache` (miniatures générées).
 
-- **Front** : React 18, TypeScript, Vite, axios, Bootstrap, PrimeReact
+## 2. Pipeline CI/CD
+
+À chaque `git push` sur `main` :
+
+```
+ push ──► GitHub Actions
+            │
+            ├─ job build-push
+            │     1. construit l'image du back
+            │     2. construit l'image du front (URLs de l'API passées en build-args)
+            │     3. publie les deux images sur GHCR
+            │        tags : SHA du commit + latest
+            │
+            └─ job deploy (si build-push réussit)
+                  connexion SSH au serveur
+                  docker compose pull
+                  docker compose up -d
+```
+
+- **Traçabilité** : chaque image est taguée avec le SHA du commit, ce qui permet de retrouver la version en production et de revenir en arrière en redéployant un tag précédent.
+- **Aucun secret dans le workflow** : l'authentification à GHCR utilise le `GITHUB_TOKEN` fourni par GitHub, et la connexion au serveur passe par trois secrets du dépôt (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`), avec une clé SSH créée uniquement pour le déploiement.
+- **URLs du front** : les variables `VITE_*` sont intégrées au JavaScript au moment du build. Elles sont fournies par des *variables* GitHub (non sensibles) et passées en `build-args`.
+
+## 3. Stack technique
+
+- **Front** : React 18, TypeScript, Vite, Bootstrap
 - **Back** : Symfony 6.4, API Platform, Doctrine ORM, EasyAdmin, LexikJWT, Vich Uploader, Liip Imagine, Webpack Encore
-- **Infra** : Docker, Docker Compose, MySQL 8.4, nginx, Apache
+- **Infra** : Docker, Docker Compose, MySQL 8.4, nginx, Apache, Certbot
+- **CI/CD** : GitHub Actions, GitHub Container Registry (GHCR)
 
-## 3. Structure du projet
-
-```
-ibai/
-├── compose.yaml
-├── .env                  # secrets pour Compose (non versionné)
-├── secrets/jwt/          # clés JWT (non versionné)
-├── ibai-frontend/
-│   ├── Dockerfile
-│   ├── nginx.conf
-│   └── .dockerignore
-└── site_ibai/
-    ├── Dockerfile
-    ├── .dockerignore
-    └── ibai_backend.sql  # dump d'initialisation de la base
-```
-
-## 4. Choix techniques
-
-**Images multi-stage.** Le front est compilé dans une image `node`, puis seul le dossier `dist` est copié dans une image `nginx` légère. Le back suit la même logique : assets Webpack Encore, dépendances Composer, puis image finale PHP-Apache.
-
-**Apache intégré à l'image du back.** L'image `php:8.3-apache` évite un conteneur nginx et un fichier de configuration supplémentaires.
-
-**Base initialisée par le dump.** Le fichier `ibai_backend.sql` est monté dans `/docker-entrypoint-initdb.d/`. Il n'est exécuté qu'au premier démarrage, avec un volume vide. Il n'est pas copié dans les images (`.dockerignore`).
-
-**Secrets hors des images.** Mots de passe, `APP_SECRET`, passphrase et clés JWT sont fournis à l'exécution (`.env`, volume `secrets/jwt` en lecture seule) et ne sont jamais versionnés.
-
-**Variables de build du front.** Les variables `VITE_*` sont intégrées au JavaScript **au moment du build**. Elles sont donc passées comme `ARG` dans le Dockerfile et `args` dans Compose.
-
-## 5. Prérequis
-
-- Docker et Docker Compose v2 (`docker compose version`)
-- Les clés JWT du backend dans `secrets/jwt/` (`private.pem`, `public.pem`)
-
-## 6. Configuration
-
-Créer un fichier `.env` à la racine, à côté de `compose.yaml` :
+## 4. Structure du dépôt
 
 ```
-DB_PASSWORD=
-DB_ROOT_PASSWORD=
-APP_SECRET=
-JWT_PASSPHRASE=
-VITE_API_TOKEN=
+.
+├── .github/workflows/ci.yml   # pipeline CI/CD
+├── compose.yaml               # développement local (build des images, ports ouverts)
+├── compose_prod.yaml          # production (images GHCR, ports liés à 127.0.0.1)
+├── .env.example               # variables attendues, sans valeur
+├── ibai-frontend/             # React : Dockerfile, nginx.conf
+└── site_ibai/                 # Symfony : Dockerfile, code de l'API
 ```
 
-Générer les mots de passe aléatoires (hexadécimal, pour éviter les caractères spéciaux dans l'URL de la base) :
+## 5. Lancer le projet en local
+
+**Prérequis** : Docker et Docker Compose v2.
 
 ```bash
-openssl rand -hex 16   # DB_PASSWORD et DB_ROOT_PASSWORD
-openssl rand -hex 32   # APP_SECRET
-```
+git clone https://github.com/<votre-compte>/docker-compose-github-actions.git
+cd docker-compose-github-actions
 
-`JWT_PASSPHRASE` et `VITE_API_TOKEN` proviennent du backend existant : le token doit être signé par les clés JWT utilisées par le conteneur.
+# 1. Variables d'environnement
+cp .env.example .env
+# remplir .env, par exemple :
+#   openssl rand -hex 16   -> DB_PASSWORD et DB_ROOT_PASSWORD
+#   openssl rand -hex 32   -> APP_SECRET
 
-## 7. Lancement en local
+# 2. Clés JWT
+mkdir -p secrets/jwt
+export JWT_PASSPHRASE=$(openssl rand -hex 16)   # à reporter dans .env
+openssl genpkey -out secrets/jwt/private.pem -aes256 -pass env:JWT_PASSPHRASE \
+  -algorithm rsa -pkeyopt rsa_keygen_bits:4096
+openssl pkey -in secrets/jwt/private.pem -passin env:JWT_PASSPHRASE \
+  -out secrets/jwt/public.pem -pubout
 
-```bash
-docker compose config -q && echo "compose OK"
+# 3. Démarrage
 docker compose up -d --build
 docker compose ps
 ```
 
-Le premier démarrage importe le dump : attendre environ une minute que `db` passe en `healthy`.
+| Adresse | Contenu |
+|---------|---------|
+| http://localhost:8080 | Site (front) |
+| http://localhost:8000/api | API |
+| http://localhost:8000/admin | Administration |
 
-| Adresse                       | Contenu            |
-|-------------------------------|--------------------|
-| http://localhost:8080         | Site (front)       |
-| http://localhost:8000/api     | API                |
-| http://localhost:8000/admin   | Administration     |
+> Le jeu de données d'origine n'est pas publié (contenu de l'établissement). Le `compose.yaml` de développement monte un dump SQL d'initialisation à fournir soi-même dans `site_ibai/`. Sans lui, retirer la ligne de volume correspondante et créer le schéma avec Doctrine.
 
-## 8. Vérifications
+## 6. Déploiement en production
 
-```bash
-# La base contient les 15 tables du dump
-docker compose exec db mysql -uibai -p ibai -e "SHOW TABLES;"
+Le serveur contient un dossier `/opt/ibai` avec trois éléments : `compose.yaml` (une copie de `compose_prod.yaml`), un fichier `.env` (secrets, jamais versionné) et `secrets/jwt/` (clés JWT).
 
-# Réponse des services
-curl -sI http://localhost:8000/api | head -3
-curl -sI http://localhost:8080 | head -3
+**Préparation du serveur (une fois)**
 
-# Logs
-docker compose logs --tail=50 backend
+1. Se connecter au registre : `docker login ghcr.io` avec un token en lecture seule (`read:packages`).
+2. Importer la base de données initiale dans le conteneur `db`.
+3. Configurer Apache en reverse proxy (extrait) :
+
+```apache
+ProxyPreserveHost On
+RequestHeader set X-Forwarded-Proto "https"
+ProxyPass /.well-known !
+
+# Back-end Symfony
+ProxyPass /api     http://127.0.0.1:8000/api
+ProxyPass /admin   http://127.0.0.1:8000/admin
+ProxyPass /uploads http://127.0.0.1:8000/uploads
+ProxyPass /media   http://127.0.0.1:8000/media
+
+# Front React
+ProxyPass / http://127.0.0.1:8080/
 ```
 
-Pour rejouer l'import du dump depuis zéro : `docker compose down -v` puis `docker compose up -d --build`.
+4. Activer le HTTPS : `certbot --apache -d <domaine>` (renouvellement automatique).
 
-## 9. Problèmes rencontrés et solutions
+**Déploiements suivants** : automatiques à chaque push sur `main`.
+
+## 7. Sécurité
+
+- **Aucun secret versionné** : `.env` et `secrets/` sont ignorés par Git ; seul `.env.example` (sans valeur) est publié. Les mots de passe sont générés aléatoirement.
+- **Clés JWT** montées en lecture seule dans le conteneur, jamais copiées dans l'image.
+- **API** : les routes de lecture (`GET`) sont publiques ; les écritures (`POST`, `PATCH`, `DELETE`) exigent un jeton JWT. Le front ne contient aucun jeton : un jeton de ce type serait visible dans le JavaScript du navigateur.
+- **Surface d'attaque réduite** : les conteneurs sont liés à `127.0.0.1`, la base n'est pas exposée.
+- **Déploiement** : clé SSH dédiée, distincte des clés personnelles, stockée dans les secrets du dépôt.
+- **Proxy de confiance** : le back accepte les en-têtes `X-Forwarded-*` uniquement du proxy, pour générer des adresses en HTTPS.
+
+## 8. Problèmes rencontrés et solutions
+
+Ces points viennent de la mise en production réelle du projet.
 
 | Problème | Cause | Solution |
 |----------|-------|----------|
-| Le build du front échoue (`TS2307`, module `spinner` introuvable) | Le code importait `utils/spinner` alors que le fichier s'appelle `Spinner.tsx`. Windows et macOS ignorent la casse, pas Linux | Corriger la casse des imports |
-| `composer install` échoue (« lock file does not contain a compatible set of packages ») | L'image `composer:2` embarque PHP 8.5, alors que `lcobucci/jwt` exige PHP 8.2 à 8.4 | `--ignore-platform-reqs` dans l'étape de téléchargement des dépendances. Le code s'exécute dans l'image finale en PHP 8.3 |
-| `tsc: Permission denied` en local | `node_modules` livré dans un zip, sans droits d'exécution | Le build Docker refait un `npm ci` propre ; en local : `chmod -R u+x node_modules/.bin` |
-| Risque de démarrage du back sur une base incomplète | Le healthcheck MySQL réussit pendant l'import via le socket local | `mysqladmin ping -h 127.0.0.1` : le test ne passe qu'après le démarrage réel du serveur |
-| Conflit de ports | Back et front publiés tous deux sur 8000 | Back sur 8000, front sur 8080, et CORS autorisant l'origine du front |
+| Le build du front échoue sous Linux (module introuvable) | Une casse différente entre l'import et le nom du fichier : Windows et macOS l'ignorent, pas Linux | Corriger la casse des imports |
+| `composer install` refuse le fichier de verrouillage | L'image `composer` embarque une version de PHP plus récente que celle exigée par une dépendance | Option `--ignore-platform-reqs` dans l'étape de téléchargement ; le code s'exécute dans l'image finale en PHP 8.3 |
+| Le back démarre avant que la base ait fini son import | Le healthcheck MySQL réussit via le socket local, avant l'ouverture du réseau | `mysqladmin ping -h 127.0.0.1` : le test ne passe qu'après le démarrage réel du serveur |
+| Le build du back échoue dans le pipeline mais pas en local | Une règle `.gitignore` trop large excluait le fichier `.env` de Symfony, présent seulement sur la machine locale | Règle limitée à la racine (`/.env`) et `.env` versionné avec des valeurs factices |
+| Le front appelle l'API sur `localhost` en production | Les variables `VITE_*` sont figées au moment du build | Passage des URLs en `build-args`, depuis des variables GitHub |
+| Les images du site sont bloquées par le navigateur | Symfony ignorait qu'il était derrière un proxy HTTPS et générait des adresses en `http://` (contenu mixte) | Configuration de `trusted_proxies` et en-tête `X-Forwarded-Proto` d'Apache |
+| Les miniatures disparaissent à chaque déploiement | Le cache d'images était dans le conteneur, recréé à chaque mise à jour, avec des droits insuffisants | Volume `media_cache` et droits du dossier fixés dans le Dockerfile |
+| Un jeton d'administrateur était intégré au JavaScript du front | Les variables `VITE_*` sont lisibles par tout visiteur | Routes de lecture rendues publiques, jeton supprimé, clés JWT régénérées |
+| Le déploiement expire pendant le téléchargement des images | Un débit faible entre le serveur et le registre | Téléchargement manuel des images, images allégées avec un `.dockerignore`, délai et nouvelles tentatives dans le job `deploy` |
 
-## 10. Points de sécurité
+## 9. Limites et prochaines étapes
 
-- Le token `VITE_API_TOKEN` finit **en clair** dans le JavaScript du navigateur : il ne doit donner accès qu'à la lecture des données publiques de l'API.
-- Les fichiers `.env` et `secrets/` ne doivent jamais être versionnés (`.gitignore`).
-- Le dump SQL ne contient que du contenu éditorial (aucune table d'utilisateurs ou de candidats), mais reste hors des images.
-- Debug désactivé en production (`APP_ENV=prod`).
+- **Migrations de base de données** : pas encore appliquées automatiquement par le pipeline. Prévu : sauvegarde de la base, puis `doctrine:migrations:migrate` à chaque déploiement.
+- **Sauvegardes** : planifier une sauvegarde régulière de la base et du volume des fichiers envoyés.
+- **Supervision** : ajouter des alertes et des journaux centralisés.
+- **Tests dans le pipeline** : exécuter les tests et un scan des images avant le déploiement.
+- **Orchestration** : pour une charge plus élevée ou plusieurs services, une migration vers un service managé ou Kubernetes serait envisagée ; Docker Compose reste adapté à l'échelle actuelle.
 
-## 11. Suite prévue
+## Auteure
 
-1. **Pipeline GitLab CI** : build des images, lint et tests, push vers le registry GitLab (tag = SHA du commit), déploiement par SSH (`docker compose pull && docker compose up -d`).
-2. **Déploiement VPS** : conteneurs sur des ports locaux (`127.0.0.1`), Apache en reverse proxy (`ProxyPass`) sur `ibai.univ-garoua.cm`.
-3. **HTTPS** avec Certbot.
-4. **Exploitation** : sauvegarde de la base, rollback par redéploiement du tag précédent.
+**Lionelle ADJIMI ADAMOU**, ingénieure DevOps / Cloud
