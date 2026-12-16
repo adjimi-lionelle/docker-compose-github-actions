@@ -44,8 +44,8 @@ Les conteneurs n'écoutent que sur `127.0.0.1` : seul le reverse proxy est expos
 
 | Service | Image | Rôle |
 |---------|-------|------|
-| `frontend` | `ghcr.io/<compte>/ibai-frontend` | Site public (React) |
-| `backend` | `ghcr.io/<compte>/ibai-backend` | API REST (API Platform) et administration |
+| `frontend` | `ghcr.io/adjimi-lionelle/ibai-frontend` | Site public (React) |
+| `backend` | `ghcr.io/adjimi-lionelle/ibai-backend` | API REST (API Platform) et administration |
 | `db` | `mysql:8.4` | Base de données |
 
 Trois volumes conservent l'état entre les déploiements : `db_data` (base), `uploads` (fichiers envoyés par les administrateurs) et `media_cache` (miniatures générées).
@@ -70,7 +70,7 @@ Trois volumes conservent l'état entre les déploiements : `db_data` (base), `up
 ```
 
 - **Traçabilité** : chaque image est taguée avec le SHA du commit, ce qui permet de retrouver la version en production et de revenir en arrière en redéployant un tag précédent.
-- **Aucun secret dans le workflow** : l'authentification à GHCR utilise le `GITHUB_TOKEN` fourni par GitHub, et la connexion au serveur passe par trois secrets du dépôt (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`), avec une clé SSH créée uniquement pour le déploiement.
+- **Aucun secret en clair** : l'authentification à GHCR utilise le `GITHUB_TOKEN` fourni par GitHub, et la connexion au serveur passe par trois secrets chiffrés du dépôt (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`), avec une clé SSH créée uniquement pour le déploiement.
 - **URLs du front** : les variables `VITE_*` sont intégrées au JavaScript au moment du build. Elles sont fournies par des *variables* GitHub (non sensibles) et passées en `build-args`.
 
 ## 3. Stack technique
@@ -97,7 +97,7 @@ Trois volumes conservent l'état entre les déploiements : `db_data` (base), `up
 **Prérequis** : Docker et Docker Compose v2.
 
 ```bash
-git clone https://github.com/<votre-compte>/docker-compose-github-actions.git
+git clone https://github.com/adjimi-lionelle/docker-compose-github-actions.git
 cd docker-compose-github-actions
 
 # 1. Variables d'environnement
@@ -181,14 +181,6 @@ Ces points viennent de la mise en production réelle du projet.
 | Un jeton d'administrateur était intégré au JavaScript du front | Les variables `VITE_*` sont lisibles par tout visiteur | Routes de lecture rendues publiques, jeton supprimé, clés JWT régénérées |
 | Le déploiement expire pendant le téléchargement des images | Un débit faible entre le serveur et le registre | Téléchargement manuel des images, images allégées avec un `.dockerignore`, délai et nouvelles tentatives dans le job `deploy` |
 
-## 9. Limites et prochaines étapes
+## Auteur
 
-- **Migrations de base de données** : pas encore appliquées automatiquement par le pipeline. Prévu : sauvegarde de la base, puis `doctrine:migrations:migrate` à chaque déploiement.
-- **Sauvegardes** : planifier une sauvegarde régulière de la base et du volume des fichiers envoyés.
-- **Supervision** : ajouter des alertes et des journaux centralisés.
-- **Tests dans le pipeline** : exécuter les tests et un scan des images avant le déploiement.
-- **Orchestration** : pour une charge plus élevée ou plusieurs services, une migration vers un service managé ou Kubernetes serait envisagée ; Docker Compose reste adapté à l'échelle actuelle.
-
-## Auteure
-
-**Lionelle ADJIMI ADAMOU**, ingénieure DevOps / Cloud
+**Lionelle ADJIMI ADAMOU**, étudiante en M2 Ingénierie des Réseaux et des Systèmes (Université Paris-Saclay), Cloud & DevOps
