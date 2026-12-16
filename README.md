@@ -167,19 +167,13 @@ ProxyPass / http://127.0.0.1:8080/
 
 ## 8. Problèmes rencontrés et solutions
 
-Ces points viennent de la mise en production réelle du projet.
+Trois problèmes réels rencontrés lors de la mise en production :
 
 | Problème | Cause | Solution |
 |----------|-------|----------|
-| Le build du front échoue sous Linux (module introuvable) | Une casse différente entre l'import et le nom du fichier : Windows et macOS l'ignorent, pas Linux | Corriger la casse des imports |
-| `composer install` refuse le fichier de verrouillage | L'image `composer` embarque une version de PHP plus récente que celle exigée par une dépendance | Option `--ignore-platform-reqs` dans l'étape de téléchargement ; le code s'exécute dans l'image finale en PHP 8.3 |
 | Le back démarre avant que la base ait fini son import | Le healthcheck MySQL réussit via le socket local, avant l'ouverture du réseau | `mysqladmin ping -h 127.0.0.1` : le test ne passe qu'après le démarrage réel du serveur |
-| Le build du back échoue dans le pipeline mais pas en local | Une règle `.gitignore` trop large excluait le fichier `.env` de Symfony, présent seulement sur la machine locale | Règle limitée à la racine (`/.env`) et `.env` versionné avec des valeurs factices |
-| Le front appelle l'API sur `localhost` en production | Les variables `VITE_*` sont figées au moment du build | Passage des URLs en `build-args`, depuis des variables GitHub |
 | Les images du site sont bloquées par le navigateur | Symfony ignorait qu'il était derrière un proxy HTTPS et générait des adresses en `http://` (contenu mixte) | Configuration de `trusted_proxies` et en-tête `X-Forwarded-Proto` d'Apache |
-| Les miniatures disparaissent à chaque déploiement | Le cache d'images était dans le conteneur, recréé à chaque mise à jour, avec des droits insuffisants | Volume `media_cache` et droits du dossier fixés dans le Dockerfile |
 | Un jeton d'administrateur était intégré au JavaScript du front | Les variables `VITE_*` sont lisibles par tout visiteur | Routes de lecture rendues publiques, jeton supprimé, clés JWT régénérées |
-| Le déploiement expire pendant le téléchargement des images | Un débit faible entre le serveur et le registre | Téléchargement manuel des images, images allégées avec un `.dockerignore`, délai et nouvelles tentatives dans le job `deploy` |
 
 ## Auteur
 
