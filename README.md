@@ -10,23 +10,32 @@ Le projet repose sur **Docker Compose**, **GitHub Actions**, **GitHub Container 
 
 L'application est en production. Ce dépôt présente la partie DevOps : conteneurisation, automatisation du déploiement, sécurité et exploitation.
 
-## Compétences mises en œuvre
-
-| Compétence | Réalisations |
-|---|---|
-| Conteneurisation | Images Docker multi-stage, Docker Compose |
-| CI/CD | GitHub Actions, publication sur GHCR, déploiement SSH |
-| Infrastructure | Serveur Linux, Apache, HTTPS, volumes persistants |
-| Sécurité | Gestion des secrets, clés JWT, accès réseau restreints |
-| Exploitation | Diagnostic et résolution d'incidents en production |
 
 ## Architecture
 
-- **Frontend :** React, servi par Nginx.
-- **Backend :** Symfony 6.4, API Platform et PHP 8.3.
-- **Base de données :** MySQL 8.4 avec volume persistant.
-- **Reverse proxy :** Apache avec HTTPS Let's Encrypt.
-- **Conteneurisation :** Docker et Docker Compose.
+```
+                         Internet
+                            │  HTTPS (Let's Encrypt)
+                            ▼
+                  ┌───────────────────┐
+                  │  Apache           │  reverse proxy sur le serveur
+                  └───┬───────────┬───┘
+         /api /admin  │           │  tout le reste
+      /uploads /media │           │
+                      ▼           ▼
+            ┌──────────────┐  ┌──────────────┐
+            │  backend     │  │  frontend    │
+            │  Symfony 6.4 │  │  React (Vite)│
+            │  PHP 8.3     │  │  servi par   │
+            │  Apache      │  │  nginx       │
+            └──────┬───────┘  └──────────────┘
+                   │
+                   ▼
+            ┌──────────────┐
+            │  db          │
+            │  MySQL 8.4   │  volume persistant
+            └──────────────┘
+```
 
 Les conteneurs sont accessibles uniquement en local sur le serveur (`127.0.0.1`). Apache assure l'accès depuis Internet.
 
@@ -44,12 +53,8 @@ Les images sont identifiées par le SHA du commit pour assurer la traçabilité 
 ## Sécurité
 
 - Secrets et fichiers sensibles exclus du dépôt Git.
-- Clés JWT montées en lecture seule dans le conteneur backend.
-- Accès à MySQL non exposé directement sur Internet.
-- Conteneurs accessibles uniquement via le reverse proxy Apache.
-- Authentification SSH avec une clé dédiée au déploiement.
 - API : lecture publique et opérations d'écriture protégées par JWT.
-- Configuration du proxy de confiance pour la gestion du HTTPS côté Symfony.
+- Configuration des proxys de confiance Symfony pour assurer la prise en charge du HTTPS derrière Apache.
 
 ## Problèmes rencontrés et solutions
 
